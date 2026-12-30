@@ -547,32 +547,32 @@
         row.appendChild(cell);
         tasksBody.appendChild(row);
       } else {
-        const departmentProgress = new Map();
+        const groupProgress = new Map();
         tasks.forEach(task => {
-          const department = task.department.trim() || "Unassigned department";
-          const progress = departmentProgress.get(department) || { completed: 0, total: 0 };
+          const group = task.task.trim() || "Unassigned task";
+          const progress = groupProgress.get(group) || { completed: 0, total: 0 };
           progress.total += 1;
           if (task.status === "completed") progress.completed += 1;
-          departmentProgress.set(department, progress);
+          groupProgress.set(group, progress);
         });
-        const departments = new Map();
+        const groups = new Map();
         filtered.forEach(task => {
-          const department = task.department.trim() || "Unassigned department";
-          if (!departments.has(department)) departments.set(department, []);
-          departments.get(department).push(task);
+          const group = task.task.trim() || "Unassigned task";
+          if (!groups.has(group)) groups.set(group, []);
+          groups.get(group).push(task);
         });
-        departments.forEach((departmentTasks, department) => {
-          const progress = departmentProgress.get(department);
+        groups.forEach((groupTasks, group) => {
+          const progress = groupProgress.get(group);
           const completionRate = Math.round((progress.completed / progress.total) * 100);
           const headingRow = document.createElement("tr");
           headingRow.className = "department-heading";
           const headingCell = document.createElement("th");
           headingCell.colSpan = 10;
           headingCell.scope = "rowgroup";
-          headingCell.textContent = `${department} · ${progress.completed}/${progress.total} completed · ${completionRate}%`;
+          headingCell.textContent = `${group} · ${progress.completed}/${progress.total} completed · ${completionRate}%`;
           headingRow.appendChild(headingCell);
           tasksBody.appendChild(headingRow);
-          departmentTasks.forEach(task => tasksBody.appendChild(createTaskRow(task)));
+          groupTasks.forEach(task => tasksBody.appendChild(createTaskRow(task)));
         });
       }
       document.getElementById("visible-count").textContent = `${filtered.length} tasks`;
