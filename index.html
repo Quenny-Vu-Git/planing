@@ -347,7 +347,7 @@
               <tbody id="orders-body"></tbody>
             </table>
           </div>
-          <div class="footnote"><span>●</span> After finishing a task, employees enter the completed quantity. The dashboard automatically marks it Completed, updates progress, and reconciles it with the planned quantity. Ambiguous values need a manual check. Changes stay in this browser and are not written back to Google Sheets.</div>
+          <div class="footnote"><span>●</span> Syncs the latest plan every 5 minutes while open. After finishing a task, employees enter the completed quantity; the dashboard marks it Completed, updates progress, and reconciles it with the planned quantity. Changes stay in this browser and are not written back to Google Sheets.</div>
         </section>
       </main>
     </div>
@@ -686,8 +686,9 @@
       showToast(autoCompleted ? "Completed quantity saved; task marked Completed." : `${fieldName} updated.`);
     }
 
-    async function syncSheet() {
+    async function syncSheet(showFeedback = true) {
       const button = document.getElementById("refresh-sheet");
+      if (button.disabled) return;
       button.disabled = true;
       button.textContent = "Syncing…";
       try {
@@ -712,7 +713,7 @@
         document.getElementById("schedule-date").textContent = `Schedule for ${new Intl.DateTimeFormat("en-US", { day: "numeric", month: "long", year: "numeric" }).format(scheduleDate)}`;
         renderTasks();
         renderSummary();
-        showToast(`Loaded ${tasks.length} latest tasks from Google Sheets.`);
+        if (showFeedback) showToast(`Loaded ${tasks.length} latest tasks from Google Sheets.`);
       } catch (error) {
         console.error("Could not sync Google Sheets:", error);
         showToast("Could not load the spreadsheet. Check sharing permissions or try again.");
@@ -756,6 +757,9 @@
     renderTasks();
     renderSummary();
     syncSheet();
+    window.setInterval(() => {
+      if (!document.hidden) syncSheet(false);
+    }, 5 * 60 * 1000);
   </script>
 </body>
 </html>
