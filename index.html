@@ -702,7 +702,6 @@
             ...task,
             status: saved ? saved.status : "pending",
             pic: saved && typeof saved.pic === "string" ? saved.pic : task.pic,
-            quantity: saved && typeof saved.quantity === "string" ? saved.quantity : task.quantity,
             actualQuantity: saved && typeof saved.actualQuantity === "string" ? saved.actualQuantity : "",
             employeeNotes: saved && typeof saved.employeeNotes === "string" ? saved.employeeNotes : ""
           };
