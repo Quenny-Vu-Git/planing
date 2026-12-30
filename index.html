@@ -197,6 +197,7 @@
     table { width: 100%; border-collapse: collapse; text-align: left; }
     thead { background: #fafbfc; }
     th { padding: 11px 17px; color: #929cac; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 10px; font-weight: 650; white-space: nowrap; }
+    .department-heading th { padding: 12px 17px; color: #34435b; background: #f3f5fa; font-size: 11px; font-weight: 750; text-transform: none; }
     td { padding: 13px 17px; border-bottom: 1px solid #f0f2f5; color: #4e5a6b; font-size: 11px; white-space: nowrap; }
     tbody tr:last-child td { border-bottom: 0; }
     .order-id { color: #38465a; font-weight: 700; }
@@ -546,7 +547,23 @@
         row.appendChild(cell);
         tasksBody.appendChild(row);
       } else {
-        filtered.forEach(task => tasksBody.appendChild(createTaskRow(task)));
+        const departments = new Map();
+        filtered.forEach(task => {
+          const department = task.department.trim() || "Unassigned department";
+          if (!departments.has(department)) departments.set(department, []);
+          departments.get(department).push(task);
+        });
+        departments.forEach((departmentTasks, department) => {
+          const headingRow = document.createElement("tr");
+          headingRow.className = "department-heading";
+          const headingCell = document.createElement("th");
+          headingCell.colSpan = 10;
+          headingCell.scope = "rowgroup";
+          headingCell.textContent = `${department} · ${departmentTasks.length} tasks`;
+          headingRow.appendChild(headingCell);
+          tasksBody.appendChild(headingRow);
+          departmentTasks.forEach(task => tasksBody.appendChild(createTaskRow(task)));
+        });
       }
       document.getElementById("visible-count").textContent = `${filtered.length} tasks`;
     }
