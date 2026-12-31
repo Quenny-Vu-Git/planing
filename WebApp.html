@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      html, body, iframe {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        border: 0;
+      }
+      body {
+        overflow: hidden;
+      }
+      iframe {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe
+      id="dashboard"
+      title="Shared production dashboard"
+      src="https://quenny-vu-git.github.io/planing/"
+      referrerpolicy="origin">
+    </iframe>
+    <script>
+      (function () {
+        var dashboard = document.getElementById("dashboard");
+        var dashboardOrigin = "https://quenny-vu-git.github.io";
+
+        function sendResponse(source, targetOrigin, requestId, result, error) {
+          source.postMessage({
+            type: "dayflow-response",
+            requestId: requestId,
+            result: result,
+            error: error || ""
+          }, targetOrigin);
+        }
+
+        window.addEventListener("message", function (event) {
+          if (event.origin !== dashboardOrigin || event.source !== dashboard.contentWindow) return;
+          var request = event.data;
+          if (!request || request.type !== "dayflow-request" || typeof request.requestId !== "string") return;
+
+          var runner = google.script.run
+            .withSuccessHandler(function (result) {
+              sendResponse(event.source, dashboardOrigin, request.requestId, result, "");
+            })
+            .withFailureHandler(function (failure) {
+              var message = failure && failure.message ? failure.message : "The shared update failed.";
+              sendResponse(event.source, dashboardOrigin, request.requestId, null, message);
+            });
+
+          if (request.action === "getDashboardData") {
+            runner.getDashboardData(request.payload && request.payload.weekKey);
+          } else if (request.action === "getProgressUpdates") {
+            runner.getProgressUpdates();
+          } else if (request.action === "saveProgressUpdate") {
+            runner.saveProgressUpdate(request.payload);
+          } else {
+            sendResponse(event.source, dashboardOrigin, request.requestId, null, "Unsupported dashboard action.");
+          }
+        });
+      }());
+    </script>
+  </body>
+</html>

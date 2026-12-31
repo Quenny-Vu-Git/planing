@@ -283,12 +283,16 @@
 
         <section class="heading-row">
           <div>
-            <h1>Today's Production Plan</h1>
-            <p class="subtitle">Track each task and update its status as your team completes the work.</p>
+            <h1>Production Plan</h1>
+            <p class="subtitle">Review daily tasks by week and track each team's progress.</p>
           </div>
           <div class="top-actions">
+            <select class="filter-select" id="week-select" aria-label="Select planning week">
+              <option value="W1">W1 · Jan 4–10</option>
+              <option value="W2">W2 · Jan 11–17</option>
+            </select>
             <button class="primary-btn" id="refresh-sheet" type="button">↻ Sync latest data</button>
-            <a class="primary-btn" href="https://docs.google.com/spreadsheets/d/1PPXU0sCZHKJqF6qFPxjVqhhIHRChTyqz/edit?gid=1346208060#gid=1346208060" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>
+            <a class="primary-btn" href="https://docs.google.com/spreadsheets/d/1PPXU0sCZHKJqF6qFPxjVqhhIHRChTyqz/edit?gid=1346208060#gid=1346208060" target="_blank" rel="noopener noreferrer">Open daily planning ↗</a>
           </div>
         </section>
 
@@ -327,7 +331,7 @@
 
         <section class="panel">
           <div class="orders-header">
-            <div class="orders-title"><h2>Today's tasks</h2><span class="count-badge" id="visible-count">0 tasks</span></div>
+            <div class="orders-title"><h2>Tasks for selected week</h2><span class="count-badge" id="visible-count">0 tasks</span></div>
             <div class="filters">
               <input class="search" id="search-orders" type="search" placeholder="⌕  Search tasks..." aria-label="Search tasks">
               <select class="filter-select" id="filter-status" aria-label="Filter by status">
@@ -348,7 +352,7 @@
               <tbody id="orders-body"></tbody>
             </table>
           </div>
-          <div class="footnote"><span>●</span> Syncs the latest plan every 5 minutes while open. After finishing a task, employees enter the completed quantity; the dashboard marks it Completed, updates progress, and reconciles it with the planned quantity. Changes stay in this browser and are not written back to Google Sheets.</div>
+          <div class="footnote"><span>●</span> The dashboard refreshes the daily plan every 5 minutes. W1/W2 planned quantities sync every 15 minutes after the owner runs <code>setupWeeklyPlanSync()</code>. After finishing a task, employees enter the completed quantity; the dashboard marks it Completed, updates progress, and reconciles it with the planned quantity. <span id="storage-note"></span></div>
         </section>
       </main>
     </div>
@@ -357,6 +361,10 @@
 
   <script>
     const sheetCsvUrl = "https://docs.google.com/spreadsheets/d/1PPXU0sCZHKJqF6qFPxjVqhhIHRChTyqz/export?format=csv&gid=1346208060";
+    const weekRanges = {
+      W1: { start: new Date(2027, 0, 4), end: new Date(2027, 0, 10), label: "W1 · Jan 4–10, 2027" },
+      W2: { start: new Date(2027, 0, 11), end: new Date(2027, 0, 17), label: "W2 · Jan 11–17, 2027" }
+    };
     const initialTasks = [
       { id: "sample-jan-04-mixing-1", date: new Date(2027, 0, 4), shift: "Morning shift", department: "Production", task: "Mixing", pic: "kila", item: "OEM GMD - S7 Golden Renewal Oil 10ml", quantity: "501", actualQuantity: "", employeeNotes: "", time: "09:00am–12:30pm", status: "pending" },
       { id: "sample-jan-04-mixing-2", date: new Date(2027, 0, 4), shift: "Morning shift", department: "Production", task: "Mixing", pic: "kila", item: "OEM GMD - S7 Prosperity Aura Mist - 100ml", quantity: "1001", actualQuantity: "", employeeNotes: "", time: "09:00am–12:30pm", status: "pending" },
@@ -370,11 +378,58 @@
       completed: "Completed"
     };
     const storageKey = "dayflow-jan-2027-tasks-v1";
+    const selectedWeekStorageKey = "dayflow-jan-2027-selected-week-v1";
+    let selectedWeek = localStorage.getItem(selectedWeekStorageKey) === "W2" ? "W2" : "W1";
+    document.getElementById("week-select").value = selectedWeek;
+    function getSharedParentOrigin() {
+      if (window.parent === window) return "";
+      try {
+        const origin = new URL(document.referrer).origin;
+        return /^https:\/\/script\.(google\.com|googleusercontent\.com)$/.test(origin) ? origin : "";
+      } catch (error) {
+        return "";
+      }
+    }
+
+    const sharedParentOrigin = getSharedParentOrigin();
+    const sharedMode = Boolean(sharedParentOrigin);
+    const pendingSharedRequests = new Map();
+    let sharedRequestSequence = 0;
+    let pendingSharedWrites = 0;
+    let sharedSyncFailed = false;
+    document.getElementById("storage-note").textContent = sharedMode
+      ? "Progress updates are shared with authorized dashboard viewers."
+      : "Edits in this preview are saved only in this browser.";
+    window.addEventListener("message", event => {
+      if (!sharedMode || event.source !== window.parent || event.origin !== sharedParentOrigin) return;
+      const response = event.data;
+      if (!response || response.type !== "dayflow-response") return;
+      const pending = pendingSharedRequests.get(response.requestId);
+      if (!pending) return;
+      window.clearTimeout(pending.timeout);
+      pendingSharedRequests.delete(response.requestId);
+      if (response.error) pending.reject(new Error(response.error));
+      else pending.resolve(response.result);
+    });
+
+    function requestSharedBackend(action, payload) {
+      if (!sharedMode) return Promise.reject(new Error("Open the authorized shared dashboard to use team updates."));
+      return new Promise((resolve, reject) => {
+        const requestId = `${Date.now()}-${++sharedRequestSequence}`;
+        const timeout = window.setTimeout(() => {
+          pendingSharedRequests.delete(requestId);
+          reject(new Error("The shared dashboard did not respond."));
+        }, 15000);
+        pendingSharedRequests.set(requestId, { resolve, reject, timeout });
+        window.parent.postMessage({ type: "dayflow-request", requestId, action, payload }, sharedParentOrigin);
+      });
+    }
+
     const tasksBody = document.getElementById("orders-body");
     const dateFormat = new Intl.DateTimeFormat("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-    let tasks = loadTasks();
+    let scheduleDate = weekRanges[selectedWeek].start;
+    let tasks = sharedMode ? [] : loadTasks();
     let toastTimer;
-    let scheduleDate = new Date(2027, 0, 4);
 
     function parseCsv(text) {
       const rows = [];
@@ -424,8 +479,9 @@
       return `${date.getFullYear()}-${month}-${day}`;
     }
 
-    function getLatestSheetTasks(csvText) {
-      const rows = parseCsv(csvText);
+    function getDailyPlanTasksFromRows(rows, weekKey) {
+      const range = weekRanges[weekKey];
+      if (!range) throw new Error("Select a valid planning week.");
       const schedules = new Map();
       let activeDate = null;
       let department = "";
@@ -439,13 +495,8 @@
           department = "";
           taskName = "";
           sectionTime = "";
-          const dateKey = toLocalDateKey(activeDate);
-          if (!schedules.has(dateKey)) {
-            schedules.set(dateKey, { date: activeDate, tasks: [] });
-          }
           return;
         }
-
         if ((row[0] || "").trim().toLocaleLowerCase("en") === "no") {
           department = "";
           taskName = "";
@@ -453,12 +504,12 @@
           return;
         }
         if (!activeDate || !/^\d+$/.test((row[0] || "").trim())) return;
-        if (!row.slice(1, 6).some(value => value.trim())) return;
 
-        const currentDepartment = (row[1] || "").trim();
+        const currentDepartment = (row[1] || "").trim().replace(/\s+/g, " ");
         const currentTask = (row[2] || "").trim().replace(/\s+/g, " ");
         if (currentDepartment) department = currentDepartment;
         if (currentTask) taskName = currentTask;
+        if (activeDate < range.start || activeDate > range.end) return;
 
         const pic = (row[3] || "").trim().replace(/\s+/g, " ");
         const item = (row[4] || "").trim().replace(/\s+/g, " ");
@@ -466,15 +517,14 @@
         const rowTime = (row[6] || "").trim().replace(/\s+/g, " ");
         if (rowTime) sectionTime = rowTime;
         const time = rowTime || sectionTime;
-        if (!department && !taskName && !pic && !item && !quantity) return;
+        if (!item || /^\.+$/.test(item)) return;
 
         const dateKey = toLocalDateKey(activeDate);
-        const day = schedules.get(dateKey);
+        if (!schedules.has(dateKey)) schedules.set(dateKey, { date: activeDate, tasks: [] });
         const afternoon = /13:|14:|15:|16:|17:/.test(time);
         const shift = afternoon ? "Afternoon shift" : "Morning shift";
-        const id = `${dateKey}-${rowIndex}`;
-        day.tasks.push({
-          id,
+        schedules.get(dateKey).tasks.push({
+          id: `${weekKey}-${dateKey}-${rowIndex}`,
           date: activeDate,
           shift,
           department: department || "Unassigned department",
@@ -489,17 +539,21 @@
         });
       });
 
-      const latest = Array.from(schedules.values()).sort((a, b) => b.date - a.date)[0];
-      if (!latest || latest.tasks.length === 0) {
-        throw new Error("No valid dated tasks were found in Google Sheets.");
-      }
-      return latest;
+      return {
+        date: range.start,
+        tasks: Array.from(schedules.values())
+          .sort((a, b) => a.date - b.date)
+          .flatMap(schedule => schedule.tasks)
+      };
     }
 
     function loadTasks() {
       try {
-        const saved = localStorage.getItem(storageKey);
-        if (saved === null) return JSON.parse(JSON.stringify(initialTasks));
+        const saved = localStorage.getItem(`${storageKey}-${selectedWeek}`) ||
+          (selectedWeek === "W1" ? localStorage.getItem(storageKey) : null);
+        if (saved === null) {
+          return JSON.parse(JSON.stringify(initialTasks)).map(task => ({ ...task, date: new Date(task.date) }));
+        }
         const parsed = JSON.parse(saved);
         if (!Array.isArray(parsed) || !parsed.every(task =>
           task && typeof task.id === "string" && typeof task.department === "string" &&
@@ -521,7 +575,7 @@
 
     function saveTasks() {
       try {
-        localStorage.setItem(storageKey, JSON.stringify(tasks));
+        localStorage.setItem(`${storageKey}-${selectedWeek}`, JSON.stringify(tasks));
       } catch (error) {
         console.error("Could not save task progress:", error);
         showToast("Changes could not be saved. Check browser storage.");
@@ -543,13 +597,16 @@
         const cell = document.createElement("td");
         cell.colSpan = 10;
         cell.className = "empty-state";
-        cell.textContent = "No matching tasks found.";
+        cell.textContent = tasks.length === 0
+          ? `No daily tasks found for ${selectedWeek}. Check the plan dates for ${weekRanges[selectedWeek].label}.`
+          : "No matching tasks found.";
         row.appendChild(cell);
         tasksBody.appendChild(row);
       } else {
         const groupProgress = new Map();
         tasks.forEach(task => {
-          const group = task.task.trim() || "Unassigned task";
+          const taskGroup = task.task.trim() || "Unassigned task";
+          const group = `${toLocalDateKey(task.date)}\u0000${task.shift || ""}\u0000${taskGroup}`;
           const progress = groupProgress.get(group) || { completed: 0, total: 0 };
           progress.total += 1;
           if (task.status === "completed") progress.completed += 1;
@@ -557,11 +614,13 @@
         });
         const groups = new Map();
         filtered.forEach(task => {
-          const group = task.task.trim() || "Unassigned task";
-          if (!groups.has(group)) groups.set(group, []);
-          groups.get(group).push(task);
+          const taskGroup = task.task.trim() || "Unassigned task";
+          const dateKey = toLocalDateKey(task.date);
+          const group = `${dateKey}\u0000${task.shift || ""}\u0000${taskGroup}`;
+          if (!groups.has(group)) groups.set(group, { date: task.date, shift: task.shift, name: taskGroup, tasks: [] });
+          groups.get(group).tasks.push(task);
         });
-        groups.forEach((groupTasks, group) => {
+        groups.forEach(({ date, shift, name, tasks: groupTasks }, group) => {
           const progress = groupProgress.get(group);
           const completionRate = Math.round((progress.completed / progress.total) * 100);
           const headingRow = document.createElement("tr");
@@ -569,7 +628,8 @@
           const headingCell = document.createElement("th");
           headingCell.colSpan = 10;
           headingCell.scope = "rowgroup";
-          headingCell.textContent = `${group} · ${progress.completed}/${progress.total} completed · ${completionRate}%`;
+          const dayLabel = new Intl.DateTimeFormat("en-US", { weekday: "long", day: "numeric", month: "short" }).format(date);
+          headingCell.textContent = `${dayLabel} · ${shift ? `${shift} · ` : ""}${name} · ${progress.completed}/${progress.total} completed · ${completionRate}%`;
           headingRow.appendChild(headingCell);
           tasksBody.appendChild(headingRow);
           groupTasks.forEach(task => tasksBody.appendChild(createTaskRow(task)));
@@ -581,7 +641,7 @@
     function createTaskRow(task) {
       const row = document.createElement("tr");
       const values = [
-        `${task.shift} · ${task.time}`,
+        [dateFormat.format(task.date), task.shift, task.time].filter(Boolean).join(" · "),
         task.department,
         task.task,
         task.item || "—"
@@ -595,7 +655,7 @@
       });
 
       const plannedQuantityCell = document.createElement("td");
-      plannedQuantityCell.appendChild(createTaskInput(task, "quantity", "Planned quantity", "Add planned qty"));
+      plannedQuantityCell.appendChild(createTaskInput(task, "quantity", "Planned quantity", "Add planned qty", sharedMode));
       row.appendChild(plannedQuantityCell);
 
       const actualQuantityCell = document.createElement("td");
@@ -693,24 +753,106 @@
     function updateTask(id, status) {
       const task = tasks.find(item => item.id === id);
       if (!task || !Object.prototype.hasOwnProperty.call(statusLabels, status)) return;
+      const previous = { status: task.status };
       task.status = status;
-      saveTasks();
       renderTasks();
       renderSummary();
-      showToast(`Updated ${task.department} · ${task.task}: ${statusLabels[status]}.`);
+      if (sharedMode) {
+        persistTaskChange(task, "status", previous);
+        showToast("Saving update…");
+      } else {
+        saveTasks();
+        showToast(`Updated ${task.department} · ${task.task}: ${statusLabels[status]}.`);
+      }
     }
 
     function updateTaskField(id, field, value) {
       const task = tasks.find(item => item.id === id);
       if (!task || (field !== "pic" && field !== "quantity" && field !== "actualQuantity" && field !== "employeeNotes")) return;
+      if (sharedMode && field === "quantity") {
+        showToast("Planned quantities are managed in Google Sheets.");
+        return;
+      }
+      const previous = { [field]: task[field], status: task.status };
       task[field] = value;
       const autoCompleted = field === "actualQuantity" && value !== "";
       if (autoCompleted) task.status = "completed";
-      saveTasks();
       renderTasks();
       renderSummary();
       const fieldName = field === "pic" ? "PIC" : field === "quantity" ? "Planned quantity" : field === "actualQuantity" ? "Completed quantity" : "Employee notes";
-      showToast(autoCompleted ? "Completed quantity saved; task marked Completed." : `${fieldName} updated.`);
+      if (sharedMode) {
+        persistTaskChange(task, field, previous);
+        showToast("Saving update…");
+      } else {
+        saveTasks();
+        showToast(autoCompleted ? "Completed quantity saved; task marked Completed." : `${fieldName} updated.`);
+      }
+    }
+
+    function taskMetadata(task) {
+      return {
+        taskId: task.id,
+        date: toLocalDateKey(task.date),
+        shift: task.shift,
+        department: task.department,
+        task: task.task,
+        item: task.item,
+        quantity: task.quantity,
+        pic: task.pic
+      };
+    }
+
+    function mergeProgressRecord(task, record) {
+      if (!record) {
+        return { ...task, status: "pending", actualQuantity: "", employeeNotes: "" };
+      }
+      return {
+        ...task,
+        status: Object.prototype.hasOwnProperty.call(statusLabels, record.status) ? record.status : "pending",
+        pic: typeof record.pic === "string" ? record.pic : task.pic,
+        actualQuantity: typeof record.actualQuantity === "string" ? record.actualQuantity : "",
+        employeeNotes: typeof record.employeeNotes === "string" ? record.employeeNotes : ""
+      };
+    }
+
+    function persistTaskChange(task, field, previous) {
+      pendingSharedWrites += 1;
+      requestSharedBackend("saveProgressUpdate", {
+        ...taskMetadata(task),
+        field,
+        value: task[field]
+      }).then(record => {
+        Object.assign(task, mergeProgressRecord(task, record));
+        sharedSyncFailed = false;
+        renderTasks();
+        renderSummary();
+        showToast("Update saved for the team.");
+      }).catch(error => {
+        Object.assign(task, previous);
+        console.error("Could not save shared task update:", error);
+        renderTasks();
+        renderSummary();
+        const detail = error && error.message ? error.message : "Check access and try again.";
+        showToast(`Update was not saved: ${detail}`);
+      }).finally(() => {
+        pendingSharedWrites = Math.max(0, pendingSharedWrites - 1);
+      });
+    }
+
+    async function refreshSharedProgress() {
+      if (!sharedMode || pendingSharedWrites > 0 || document.querySelector(".editable-field:focus, .status-select:focus")) return;
+      try {
+        const progress = await requestSharedBackend("getProgressUpdates");
+        tasks = tasks.map(task => mergeProgressRecord(task, progress[task.id]));
+        sharedSyncFailed = false;
+        renderTasks();
+        renderSummary();
+      } catch (error) {
+        console.error("Could not refresh shared task progress:", error);
+        const detail = error && error.message ? error.message : "Check your Google account access.";
+        if (!sharedSyncFailed) showToast(`Shared progress could not refresh: ${detail}`);
+        sharedSyncFailed = true;
+      }
     }
 
     async function syncSheet(showFeedback = true) {
@@ -719,11 +861,20 @@
       button.disabled = true;
       button.textContent = "Syncing…";
       try {
-        const response = await fetch(`${sheetCsvUrl}&_=${Date.now()}`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Google Sheets returned error ${response.status}.`);
-        const latest = getLatestSheetTasks(await response.text());
+        let latest;
+        let sharedProgress = null;
+        if (sharedMode) {
+          const dashboardData = await requestSharedBackend("getDashboardData", { weekKey: selectedWeek });
+          latest = getDailyPlanTasksFromRows(dashboardData.planRows, selectedWeek);
+          sharedProgress = dashboardData.progress;
+        } else {
+          const response = await fetch(`${sheetCsvUrl}&_=${Date.now()}`, { cache: "no-store" });
+          if (!response.ok) throw new Error(`Google Sheets returned error ${response.status}.`);
+          latest = getDailyPlanTasksFromRows(parseCsv(await response.text()), selectedWeek);
+        }
         const savedTasks = new Map(tasks.map(task => [task.id, task]));
         tasks = latest.tasks.map(task => {
+          if (sharedMode) return mergeProgressRecord(task, sharedProgress[task.id]);
           const saved = savedTasks.get(task.id);
           return {
             ...task,
@@ -734,15 +885,16 @@
           };
         });
         scheduleDate = latest.date;
-        saveTasks();
-        document.getElementById("today-label").textContent = dateFormat.format(scheduleDate);
-        document.getElementById("schedule-date").textContent = `Schedule for ${new Intl.DateTimeFormat("en-US", { day: "numeric", month: "long", year: "numeric" }).format(scheduleDate)}`;
+        if (!sharedMode) saveTasks();
+        document.getElementById("today-label").textContent = weekRanges[selectedWeek].label;
+        document.getElementById("schedule-date").textContent = `Daily plans · ${weekRanges[selectedWeek].label.replace(/^W\d · /, "")}`;
         renderTasks();
         renderSummary();
-        if (showFeedback) showToast(`Loaded ${tasks.length} latest tasks from Google Sheets.`);
+        if (showFeedback) showToast(`Loaded ${tasks.length} daily tasks for ${selectedWeek}.`);
       } catch (error) {
         console.error("Could not sync Google Sheets:", error);
-        showToast("Could not load the spreadsheet. Check sharing permissions or try again.");
+        const detail = error && error.message ? error.message : "Check your access and try again.";
+        showToast(sharedMode ? `Could not load shared data: ${detail}` : "Could not load the spreadsheet. Check sharing permissions or try again.");
       } finally {
         button.disabled = false;
         button.textContent = "↻ Sync latest data";
@@ -775,17 +927,30 @@
       toastTimer = window.setTimeout(() => toast.classList.remove("show"), 2400);
     }
 
-    document.getElementById("today-label").textContent = dateFormat.format(scheduleDate);
-    document.getElementById("schedule-date").textContent = `Schedule for ${new Intl.DateTimeFormat("en-US", { day: "numeric", month: "long", year: "numeric" }).format(scheduleDate)}`;
+    document.getElementById("today-label").textContent = weekRanges[selectedWeek].label;
+    document.getElementById("schedule-date").textContent = `Daily plans · ${weekRanges[selectedWeek].label.replace(/^W\d · /, "")}`;
     document.getElementById("search-orders").addEventListener("input", renderTasks);
     document.getElementById("filter-status").addEventListener("change", renderTasks);
     document.getElementById("refresh-sheet").addEventListener("click", syncSheet);
+    document.getElementById("week-select").addEventListener("change", event => {
+      selectedWeek = event.target.value;
+      localStorage.setItem(selectedWeekStorageKey, selectedWeek);
+      tasks = sharedMode ? [] : loadTasks();
+      renderTasks();
+      renderSummary();
+      syncSheet();
+    });
     renderTasks();
     renderSummary();
     syncSheet();
     window.setInterval(() => {
       if (!document.hidden) syncSheet(false);
     }, 5 * 60 * 1000);
+    if (sharedMode) {
+      window.setInterval(() => {
+        if (!document.hidden) refreshSharedProgress();
+      }, 5 * 1000);
+    }
   </script>
 </body>
 </html>
